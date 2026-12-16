@@ -205,8 +205,8 @@ minSdk だけは Wi-Fi GOD の 30 ではなく 33 を推奨する（理由は 4 
 | X1 | BLE リンクの RSSI 推移グラフ | △ | 機器が BLE でもつながる場合のみ。GATT 接続を張る。クラシック接続そのものの RSSI ではないと明記する |
 | X2 | コーデックや LDAC 音質モードの切り替え（Shizuku モードのみ） | △ | 要実機検証。開発者向けオプションと同じ `setCodecConfigPreference` |
 | X3 | LE Audio（LC3）のコーデック表示（標準モード） | × | 通常アプリ・CDM では不可。Shizuku モードなら E6 |
-| X5 | SBC のビットレート変更（SBC XQ / Dual Channel） | × | 2.4 のとおり、今の Pixel では root とパッチが必要。Android 18 で標準機能になったら、表示側で Dual Channel を見分ける対応を検討する |
-| X6 | HCI 記録（btsnoop）から接続中 RSSI を読む | × | AOSP の SELinux 設定では shell から読めない（3.4）。root が必要。対象外 |
+| X4 | SBC のビットレート変更（SBC XQ / Dual Channel） | × | 2.4 のとおり、今の Pixel では root とパッチが必要。Android 18 で標準機能になったら、表示側で Dual Channel を見分ける対応を検討する |
+| X5 | HCI 記録（btsnoop）から接続中 RSSI を読む | × | AOSP の SELinux 設定では shell から読めない（3.4）。root が必要。対象外 |
 
 ## 6. 画面（文字だけのラフ）
 
