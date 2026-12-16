@@ -1,6 +1,6 @@
 # BT Codec Monitor 要件定義（案）
 
-作成: 2026-12-16 / 状態: **レビュー待ち**（ゴーサインが出るまでコードは書かない）
+作成: 2026-12-16 / 更新: 2026-12-16（標準モードと Shizuku モードの 2 段構成を追加） / 状態: **レビュー待ち**（ゴーサインが出るまでコードは書かない）
 
 つながっている Bluetooth オーディオ機器のコーデックを表示し、ビットレートと電波強度の移り変わりもできれば見られるようにする Android アプリ。
 
@@ -28,7 +28,7 @@
 - CI（main への push と PR でユニットテストとデバッグ APK）、`v*` タグで署名済み APK を Releases に公開
 - 要件定義は `docs/` ではなくリポジトリ直下の `REQUIREMENTS.md` に置く（今回の指定による）
 
-minSdk だけは Wi-Fi GOD の 30 ではなく 33 を推奨する（理由は 3 章）。
+minSdk だけは Wi-Fi GOD の 30 ではなく 33 を推奨する（理由は 4 章）。
 
 ## 1. 目的と想定ユーザー
 
@@ -100,30 +100,93 @@ minSdk だけは Wi-Fi GOD の 30 ではなく 33 を推奨する（理由は 3 
 - アプリから変えられるか: コーデック設定を変える `BluetoothA2dp.setCodecConfigPreference` は `getCodecStatus` と同じ条件（システムアプリか CDM 関連付け）で呼べるが、選べるのは端末と機器が対応しているコーデックと設定だけ。**今の Pixel / Android 17 では、root なしで SBC のビットレートを上げる方法はない。** `setprop` は root が必要で、そもそも AOSP はそのプロパティを見ていない。
 - 補足: 現在の公開 `BluetoothCodecConfig` のチャネルモードは MONO / STEREO だけで、Dual Channel は区別できない。Android 18 で `CHANNEL_MODE_DUAL_CHANNEL` が入れば、SBC が Dual Channel かどうか表示できるようになる見込み。
 
-## 3. 対象端末と minSdk
+## 3. 動作モード（標準モードと Shizuku モード）
+
+コーデック情報の読み方を 2 通り用意する。ふだんは **標準モード（CDM 関連付け）** を使い、Shizuku が使えるときは **Shizuku モード** に切り替える。
+
+| | 標準モード（既定） | Shizuku モード |
+|---|---|---|
+| 対象 | 全員 | Shizuku を入れている人 |
+| 条件 | 機器ごとに CDM で関連付ける | Shizuku がインストール済み・起動中・このアプリに許可済み |
+| コーデックの読み方 | アプリ自身が、リフレクションで `getCodecStatus` を呼ぶ（CDM 関連付けが必要） | Shizuku の権限（shell または root）で動く処理の中で `getCodecStatus` を呼ぶ |
+| 事前準備 | 機器ごとにシステムのダイアログで許可 | Shizuku の起動（無線デバッグか PC、root）と、このアプリへの許可 |
+
+- Shizuku は [Shizuku-Next](https://github.com/rushiranpise/Shizuku-Next) を想定する。Shizuku-Next は Shizuku のパッケージ名と API をそのまま使っているので、公式の [Shizuku](https://github.com/RikkaApps/Shizuku) やほかのフォークでも同じ API で動く見込み。
+- ADB で起動した Shizuku は shell ユーザーとして動く。AOSP の Shell アプリは `BLUETOOTH_PRIVILEGED`（「テスト目的のみ」とコメントされている）、`BLUETOOTH_CONNECT`、`BLUETOOTH_STACK`、`DUMP` を持っている。[packages/Shell/AndroidManifest.xml](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/packages/Shell/AndroidManifest.xml)。root で起動した場合は root 権限になる。
+- そのため Shizuku モードでは、CDM の関連付けなしでコーデックを読める見込み。`BLUETOOTH_PRIVILEGED` が要る LE Audio の情報も読める可能性がある。どちらも **要実機検証（Pixel Fold / Android 17）**。
+
+### 3.1 自動判定
+
+- 起動時と、アプリが前面に戻ったときに次を確かめる。
+  1. Shizuku が入っているか（パッケージの有無）
+  2. Shizuku が動いているか（`Shizuku.pingBinder()`）
+  3. このアプリに Shizuku の利用が許可されているか（`Shizuku.checkSelfPermission()`）
+- 3 つとも満たせば Shizuku モード。どれかが欠ければ標準モード（CDM）。
+- Shizuku はあるが止まっている場合は標準モードで動かし、「Shizuku を起動すると Shizuku モードになります」と案内する。
+- Shizuku が途中で止まったら、標準モードに切り替える。その機器が CDM で関連付けられていなければ、関連付けを案内する。
+- 設定で「常に標準モードを使う」を選べるようにする（拡張でもよい）。
+
+### 3.2 モードの表示
+
+- コーデック画面の上部に、いまのモードを小さなラベルで出す（例: 「標準モード」「Shizuku モード」）。
+- ラベルをタップすると、モードの説明と切り替え方法を出す。
+- 設定画面にも、いまのモードと判定結果（Shizuku が入っているか、動いているか、許可されているか）を出す。
+
+### 3.3 Shizuku モードで増える見込みの機能
+
+すべて **要実機検証（Pixel Fold / Android 17）**。
+
+| 機能 | 見込み | 入れる段階 |
+|---|---|---|
+| CDM 関連付けなしで `getCodecStatus` を読む | shell が `BLUETOOTH_PRIVILEGED` を持つため可能と思われる | MVP（Shizuku モードの読み取り経路として） |
+| LE Audio（LC3）のコーデック情報 | `BluetoothLeAudio.getCodecStatus` は `BLUETOOTH_PRIVILEGED` 必須。shell なら呼べる可能性がある。グループ ID の取得方法も確認が必要 | 拡張 |
+| `dumpsys bluetooth_manager` の解析で詳しい状態を見る | shell は `DUMP` を持つ。A2DP の `mCodecConfig` は出力される。形式が OS で変わる可能性がある | 拡張（診断用の「詳細」画面） |
+| コーデックや LDAC の音質モードの切り替え（`setCodecConfigPreference`、開発者向けオプションと同じ） | `getCodecStatus` と同じ権限条件。端末と機器が対応している組み合わせしか選べない | 実験的（音が一瞬切れる、機器によっては効かない可能性があるため） |
+
+### 3.4 Shizuku を使ってもできないこと
+
+- **接続中のクラシック Bluetooth の RSSI**: 読む公開 API がない。`dumpsys bluetooth_manager` に接続中の RSSI が出るかは確認できていない。
+- **SBC XQ（SBC Dual Channel）**: AOSP の Bluetooth スタックが送信側で Dual Channel に対応していない（2.4）。権限を上げても変わらない。
+- **HCI 記録（btsnoop ログ）の読み取り**: AOSP の SELinux 設定では、`/data/misc/bluetooth/logs/` は `bluetooth_logs_data_file` になっていて、読めるのは Bluetooth 本体と `dumpstate`（バグレポート用）だけ。shell には読み取り許可がない（main、Android 16、Android 17 の `private/shell.te` と `private/dumpstate.te` で確認）。[file_contexts](https://android.googlesource.com/platform/system/sepolicy/+/refs/heads/main/private/file_contexts) / [dumpstate.te](https://android.googlesource.com/platform/system/sepolicy/+/refs/heads/main/private/dumpstate.te)。したがって ADB で起動した Shizuku では、btsnoop ログをそのまま読むことはできない見込み。Pixel の実機では未確認。root で起動した Shizuku なら読める可能性があるが、対象外とする。
+
+### 3.5 実装メモ
+
+- 依存ライブラリ: Shizuku API の `dev.rikka.shizuku:api` と `dev.rikka.shizuku:provider`（Maven Central）。[Shizuku-API](https://github.com/RikkaApps/Shizuku-API)
+- マニフェストに `rikka.shizuku.ShizukuProvider` を追加する。Shizuku が入っていない端末でも、アプリはそのまま起動できるようにする。
+- 処理の置き場所: Shizuku の **UserService** を使う。自分で書いた処理を Shizuku の権限（shell か root）で動かし、その中で `BluetoothA2dp` のプロキシを取って `getCodecStatus` をリフレクションで呼ぶ。結果は AIDL の binder でアプリに返す。`dumpsys` を使う場合も、この UserService の中で実行して出力を返す。
+- `INTERNET` 権限は引き続き持たない。
+- リスク:
+  - 再起動すると Shizuku は止まる。Shizuku-Next の「起動時に開始」を使わない限り、再起動のたびに起動し直す必要がある。その間は標準モードで動く。
+  - 隠し API（`getCodecStatus` など）や `dumpsys` の出力形式は、Android のバージョンやアップデートで変わることがある。変わったら標準モードや案内表示に切り替えられるようにする。
+  - Shizuku-Next は公式 Shizuku と署名鍵が違うため、入れ替え時は前のアプリのアンインストールが必要（Shizuku-Next の README より）。アプリ側はパッケージ名と API だけを見るので影響はない見込み。
+  - `BLUETOOTH_PRIVILEGED` は Shell に「テスト目的のみ」で付いているので、将来外される可能性は否定できない。
+
+## 4. 対象端末と minSdk
 
 - **minSdk 33（Android 13）を推奨。** `BluetoothCodecConfig` などが公開 API になったのが API 33 で、それより前は結果の入れ物まで隠し API になる。テスト端末の Pixel Fold は Android 17 なので、33 で困ることはない。
 - targetSdk 37。
 - Android 13・14 では CDM 関連付けなしでも動く可能性があるが、対象外として扱い、CDM 関連付けを必須の手順にする。
 
-## 4. 機能
+## 5. 機能
 
 実現性: ◎ 公開 API で確実 / ○ 条件付きで可能（実機確認が必要） / △ 不確実・制限あり / × 通常アプリでは不可
 
-### 4.1 MVP（v0.1）
+### 5.1 MVP（v0.1）
 
 | # | 機能 | 実現性 | 備考 |
 |---|---|---|---|
 | M1 | 接続中の A2DP 機器の一覧と、いま音を出している機器の表示 | ◎ | `BluetoothA2dp.getConnectedDevices()`、`isA2dpPlaying()`、`ACTION_CONNECTION_STATE_CHANGED`、`ACTION_PLAYING_STATE_CHANGED` |
-| M2 | CDM による機器の関連付け（初回に機器ごとに 1 回） | ○ | コーデック取得に必要。関連付けがない機器は「関連付ける」ボタンを出す |
-| M3 | 現在のコーデック名・サンプルレート・ビット深度・チャネルモードの表示 | ○ | リフレクションで `getCodecStatus`。CDM 関連付けが前提。Pixel / Android 17 で最初に確かめる |
+| M2 | CDM による機器の関連付け（初回に機器ごとに 1 回） | ○ | 標準モードでコーデック取得に必要。関連付けがない機器は「関連付ける」ボタンを出す |
+| M3 | 現在のコーデック名・サンプルレート・ビット深度・チャネルモードの表示 | ○ | 標準モードではリフレクションで `getCodecStatus`（CDM 関連付けが前提）。Shizuku モードでは M10。Pixel / Android 17 で最初に確かめる |
 | M4 | LDAC の音質モード表示（音質優先 / 標準 / 接続優先 / ABR） | ○ | `codecSpecific1` |
 | M5 | ビットレートの目安表示（2.2 の表に従う） | ○ | 「目安」ラベル付き。AAC などは「可変」 |
 | M6 | その機器で選べるコーデック一覧 | ○ | `getCodecsSelectableCapabilities()` |
 | M7 | コーデック変更の履歴（時刻・機器・変更前 → 変更後） | ○ | 1〜2 秒ごとの取得とブロードキャスト受信で変化を検出 |
 | M8 | 権限がない・関連付けがない・取得に失敗したときの案内 | ◎ | 失敗理由（権限、関連付けなし、非対応）を分けて表示 |
+| M9 | 標準モードと Shizuku モードの自動判定と、モードの表示 | ○ | 3 章 |
+| M10 | Shizuku モードで CDM 関連付けなしにコーデックを読む | ○ | 要実機検証。UserService 経由で `getCodecStatus` を呼ぶ |
 
-### 4.2 拡張（v0.2 以降）
+### 5.2 拡張（v0.2 以降）
 
 | # | 機能 | 実現性 | 備考 |
 |---|---|---|---|
@@ -132,19 +195,20 @@ minSdk だけは Wi-Fi GOD の 30 ではなく 33 を推奨する（理由は 3 
 | E3 | バックグラウンドでの記録（フォアグラウンドサービスと通知） | ○ | 電池消費との兼ね合いで判断 |
 | E4 | ホーム画面ウィジェット（コーデック名だけ） | ○ | |
 | E5 | 用語の解説（コーデックごとの特徴、ビットレートの意味） | ◎ | Wi-Fi GOD の用語タブと同じ形 |
+| E6 | LE Audio（LC3）のコーデック表示（Shizuku モードのみ） | △ | 要実機検証。`BLUETOOTH_PRIVILEGED` が必要 |
+| E7 | `dumpsys bluetooth_manager` の詳細表示（Shizuku モードのみ、診断用） | △ | 要実機検証。出力形式が OS で変わりうる |
 
-### 4.3 実験的
+### 5.3 実験的
 
 | # | 機能 | 実現性 | 備考 |
 |---|---|---|---|
 | X1 | BLE リンクの RSSI 推移グラフ | △ | 機器が BLE でもつながる場合のみ。GATT 接続を張る。クラシック接続そのものの RSSI ではないと明記する |
-| X2 | Shizuku 経由でのコーデック取得 | ○ | リフレクションが塞がれたとき、または CDM 関連付けをしたくないときの予備。LE Audio は Shizuku（shell 権限）でも取れない可能性が高い |
-| X3 | `dumpsys bluetooth_manager` の解析（Shizuku） | △ | コーデックは出るが、出力形式が OS バージョンで変わりうる。RSSI が出るかは未確認 |
-| X4 | LE Audio（LC3）のコーデック表示 | × | 通常アプリ・CDM では不可。Shizuku でも特権権限が要る |
+| X2 | コーデックや LDAC 音質モードの切り替え（Shizuku モードのみ） | △ | 要実機検証。開発者向けオプションと同じ `setCodecConfigPreference` |
+| X3 | LE Audio（LC3）のコーデック表示（標準モード） | × | 通常アプリ・CDM では不可。Shizuku モードなら E6 |
 | X5 | SBC のビットレート変更（SBC XQ / Dual Channel） | × | 2.4 のとおり、今の Pixel では root とパッチが必要。Android 18 で標準機能になったら、表示側で Dual Channel を見分ける対応を検討する |
-| X6 | root での HCI 記録から接続中 RSSI を読む | × | root が必要。対象外 |
+| X6 | HCI 記録（btsnoop）から接続中 RSSI を読む | × | AOSP の SELinux 設定では shell から読めない（3.4）。root が必要。対象外 |
 
-## 5. 画面（文字だけのラフ）
+## 6. 画面（文字だけのラフ）
 
 タブは「コーデック / 履歴 / 設定」の 3 つ。
 
@@ -152,7 +216,7 @@ minSdk だけは Wi-Fi GOD の 30 ではなく 33 を推奨する（理由は 3 
 [コーデック]
 ┌──────────────────────────┐
 │ WH-1000XM5      ● 再生中   │
-│                            │
+│ [Shizuku モード]           │
 │        LDAC                │
 │   96 kHz / 24 bit / STEREO │
 │                            │
@@ -183,6 +247,8 @@ minSdk だけは Wi-Fi GOD の 30 ではなく 33 を推奨する（理由は 3 
 [設定]
 ┌──────────────────────────┐
 │ 更新間隔   1 秒 / 2 秒      │
+│ 動作モード  Shizuku モード   │
+│  Shizuku: 導入○ 起動○ 許可○ │
 │ 関連付けた機器の一覧・解除   │
 │ この アプリについて          │
 └──────────────────────────┘
@@ -191,7 +257,7 @@ minSdk だけは Wi-Fi GOD の 30 ではなく 33 を推奨する（理由は 3 
 - 値が取れないときは `---` と理由を表示する。
 - Pixel Fold の内画面では、コーデック表示と履歴を左右に並べる。
 
-## 6. 表示するデータと更新間隔
+## 7. 表示するデータと更新間隔
 
 | データ | 取得元 | 更新 |
 |---|---|---|
@@ -202,50 +268,52 @@ minSdk だけは Wi-Fi GOD の 30 ではなく 33 を推奨する（理由は 3 
 | ビットレート目安 | 上の値から計算 | 同上 |
 | 選べるコーデック | `getCodecsSelectableCapabilities()` | 接続時と変更時 |
 
-## 7. 履歴とグラフ
+## 8. 履歴とグラフ
 
 - MVP: コーデックや設定が変わったときだけ履歴に残す。端末内に最新 500 件まで保存する。
 - 拡張: 一定間隔で記録した値を折れ線グラフにする。表示範囲は直近 120 秒を基本にし、切り替えられるようにする（Wi-Fi GOD のグラフと同じ）。
 - 拡張: 履歴を CSV で書き出す。列は 時刻、機器名、コーデック、サンプルレート、ビット深度、チャネルモード、LDAC モード、ビットレート目安、目安かどうか。
 - Bluetooth の MAC アドレスは CSV に入れない（機器名だけ）。
 
-## 8. 権限
+## 9. 権限
 
 | 権限 | 理由 |
 |---|---|
 | `BLUETOOTH_CONNECT`（Android 12 以降の実行時権限、「付近のデバイス」） | 接続中の機器の取得、コーデック情報の取得、変更通知の受信 |
-| CDM の関連付け | 権限ではないが、Android 16 以降で `getCodecStatus` を呼ぶのに必要。機器ごとにシステムダイアログで許可する |
+| CDM の関連付け | 権限ではないが、標準モードでは Android 16 以降で `getCodecStatus` を呼ぶのに必要。機器ごとにシステムダイアログで許可する |
+| Shizuku の利用許可 | Shizuku モードで使う。Shizuku 側のダイアログで許可する |
 | （X1 を入れる場合）`BLUETOOTH_SCAN` など | BLE 接続に必要なら追加。GATT 接続自体は `BLUETOOTH_CONNECT` |
 
 - `INTERNET` は持たない。位置情報も使わない。
 
-## 9. 非機能要件
+## 10. 非機能要件
 
 - 電池: 画面を表示している間だけ定期取得する。バックグラウンド記録（E3）は入れるとしても通知付きのサービスにする。
 - プライバシー: 通信しない。記録は端末内だけ。
 - 安定性: リフレクションや隠しブロードキャストが使えなくなっても落ちず、「この OS では取得できません」と表示する。
 - テスト: コーデック名・LDAC モード・ビットレート目安の変換、履歴の記録条件のユニットテスト。Robolectric で模擬スクリーンショット。
 
-## 10. 技術構成
+## 11. 技術構成
 
 - Kotlin / Jetpack Compose（Material 3）/ ViewModel / Coroutines / DataStore
 - Wi-Fi GOD と同じ AGP・Gradle・Kotlin・Compose BOM・JDK のバージョン
 - A2DP プロキシは `BluetoothAdapter.getProfileProxy` で取得
 - CDM は `CompanionDeviceManager.associate`
+- Shizuku モードは `dev.rikka.shizuku:api` / `dev.rikka.shizuku:provider` と UserService（3.5）
 - CI とリリースは Wi-Fi GOD と同じ（`ci.yml`、`v*` タグで署名済み APK を Releases へ）。署名鍵はこのアプリ専用に新しく作る
 
-## 11. 対象外
+## 12. 対象外
 
-- コーデックの切り替え（表示だけにする。変更は開発者向けオプションで行う）
+- 標準モードでのコーデックの切り替え（Shizuku モードでは実験的に検討する）
 - SBC のビットレート変更、root が必要な機能
-- LE Audio のコーデック表示（通常アプリでは取れないため）
+- 標準モードでの LE Audio のコーデック表示（通常アプリでは取れないため）
 - Google Play での配布
 - iOS 対応
 
-## 12. 決めてほしいこと
+## 13. 決めてほしいこと
 
-1. コーデックを読むために、機器ごとに CDM の関連付け（システムの機器選択ダイアログで許可）をする方式でよいですか？
-2. minSdk は 33（Android 13）でよいですか？
-3. 電波強度は、MVP では入れずに、拡張として BLE でつながる機器だけの RSSI グラフ（X1）を試す形でよいですか？
-4. デザインは Wi-Fi GOD と同じダーク系の計器デザインにしますか？ それともポートフォリオサイトのような明るいミニマルにしますか？
-5. 履歴の CSV 書き出しとバックグラウンド記録は、v0.1 に入れますか？ それとも v0.2 以降にしますか？
+1. minSdk は 33（Android 13）でよいですか？
+2. 電波強度は、MVP では入れずに、拡張として BLE でつながる機器だけの RSSI グラフ（X1）を試す形でよいですか？
+3. デザインは Wi-Fi GOD と同じダーク系の計器デザインにしますか？ それともポートフォリオサイトのような明るいミニマルにしますか？
+4. 履歴の CSV 書き出しとバックグラウンド記録は、v0.1 に入れますか？ それとも v0.2 以降にしますか？
+5. Shizuku モードは v0.1 から入れますか？ それとも標準モード（CDM）を先に作って、Shizuku モードは v0.2 以降にしますか？
